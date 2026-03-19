@@ -12,6 +12,83 @@
 
 ---
 
+## Phase 0: Dogfooding — Strict Linting From Day One
+
+### Task 0: Self-Compliance Setup
+
+The Power of Ten linter must enforce Power of Ten rules on itself. Configure strict linting from the very first commit so the codebase never accumulates debt.
+
+**Files:**
+- Create: `clippy.toml`
+- Create: `rustfmt.toml`
+- Create: `scripts/check.sh`
+- Modify: each crate's `lib.rs` / `main.rs` (lint attributes)
+
+- [ ] **Step 1: Create clippy.toml with Power of Ten settings**
+
+```toml
+# clippy.toml — Power of Ten self-compliance
+too-many-lines-threshold = 60
+cognitive-complexity-threshold = 10
+disallowed-macros = ["include", "include_str", "include_bytes"]
+```
+
+- [ ] **Step 2: Create rustfmt.toml**
+
+```toml
+edition = "2021"
+max_width = 100
+```
+
+- [ ] **Step 3: Create lint attributes template**
+
+Every crate's `lib.rs` (or `main.rs` for pot-cli) must start with:
+
+```rust
+#![deny(clippy::all, clippy::pedantic)]
+#![deny(clippy::unwrap_used, clippy::expect_used)]
+#![deny(clippy::nursery)]
+#![warn(missing_docs)]
+// Rule 3 exception: pot itself is a CLI tool, not embedded — dynamic alloc is fine.
+// Rule 1 exception: tree-sitter walker uses internal recursion (tracked for future iterative rewrite).
+```
+
+- [ ] **Step 4: Create self-check script**
+
+`scripts/check.sh`:
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+
+echo "=== Power of Ten Self-Compliance Check ==="
+
+echo "[1/4] Formatting..."
+cargo fmt --all -- --check
+
+echo "[2/4] Clippy (pedantic + nursery)..."
+cargo clippy --all-targets --all-features -- -D warnings
+
+echo "[3/4] Tests..."
+cargo test --all
+
+echo "[4/4] Function length audit..."
+# Quick grep-based check: flag any fn body > 60 lines
+# (replaced by pot check --rule 4 once the tool is functional)
+echo "  Manual: review any functions flagged by clippy::too_many_lines"
+
+echo "=== All checks passed ==="
+```
+
+- [ ] **Step 5: Make script executable and commit**
+
+```bash
+chmod +x scripts/check.sh
+git add clippy.toml rustfmt.toml scripts/check.sh
+git commit -m "chore: add Power of Ten self-compliance config and check script"
+```
+
+---
+
 ## Phase 1: Foundation
 
 ### Task 1: Scaffold Cargo Workspace
@@ -2028,11 +2105,122 @@ git commit -m "test: add sample project and end-to-end integration test"
 
 ---
 
+## Phase 5: Self-Compliance (Dogfooding)
+
+### Task 21: Run `pot check` On Itself
+
+Once the tool is functional (after Task 20), run it on the `pot` codebase itself.
+
+**Files:**
+- Create: `pot.toml` (in project root — Power of Ten config for self)
+- Create: `tests/integration/self_check_test.rs`
+
+- [ ] **Step 1: Create pot.toml for the pot codebase**
+
+```toml
+[project]
+languages = ["rust"]
+
+[rules]
+rule1_no_recursion = "deny"
+rule2_bounded_loops = "deny"
+# Rule 3: pot is a CLI tool, not embedded — dynamic alloc is expected
+rule3_no_dynamic_alloc = "allow"
+rule4_function_length = "deny"
+rule5_min_assertions = "warn"       # Aspirational — tighten over time
+rule6_minimal_scope = "warn"
+rule7_check_returns = "deny"
+rule8_limit_metaprogramming = "warn"
+rule9_restrict_indirection = "warn"
+rule10_strict_tooling = "deny"
+
+max_function_lines = 60
+min_assertions = 1                  # Start at 1, ratchet to 2 over time
+exclude_short_functions = 10        # More lenient for internal helpers
+
+[rules.rule1]
+# The tree-sitter adapter's walk_body uses internal recursion.
+# Track this for future iterative rewrite.
+# For now, allow recursion in the parser crate only.
+
+[delegated.rust]
+clippy = true
+```
+
+- [ ] **Step 2: Write self-check integration test**
+
+`tests/integration/self_check_test.rs`:
+```rust
+use std::process::Command;
+
+#[test]
+fn pot_passes_its_own_checks() {
+    // Run pot check on the pot codebase itself
+    let output = Command::new("cargo")
+        .args(["run", "--bin", "pot", "--", "check", "--format", "json", "--lang", "rust"])
+        .output()
+        .expect("failed to run pot");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    // Parse diagnostics
+    let diags: Vec<serde_json::Value> = serde_json::from_str(&stdout)
+        .unwrap_or_else(|_| panic!("Failed to parse pot output.\nstdout: {}\nstderr: {}", stdout, stderr));
+
+    // Filter to only "deny" severity — warnings are allowed during development
+    let errors: Vec<_> = diags.iter()
+        .filter(|d| d["severity"].as_str() == Some("deny"))
+        .collect();
+
+    assert!(
+        errors.is_empty(),
+        "pot check found {} errors in its own codebase:\n{}",
+        errors.len(),
+        errors.iter()
+            .map(|d| format!("  {} at {}:{} — {}",
+                d["rule_id"].as_str().unwrap_or("?"),
+                d["file"].as_str().unwrap_or("?"),
+                d["span"]["start_line"],
+                d["message"].as_str().unwrap_or("?")))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
+```
+
+- [ ] **Step 3: Run self-check test**
+
+Run: `cargo test --test self_check_test`
+Expected: PASS — the pot codebase should have zero `deny`-level violations.
+
+- [ ] **Step 4: Fix any violations found**
+
+If the test reveals violations in the pot codebase itself (e.g., a function > 60 lines, missing assertions, accidental recursion), fix them. This is the ultimate validation that the rules are practical.
+
+- [ ] **Step 5: Update scripts/check.sh to include pot self-check**
+
+Add to `scripts/check.sh`:
+```bash
+echo "[5/5] Power of Ten self-check..."
+cargo run --bin pot -- check --lang rust
+```
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add pot.toml tests/integration/self_check_test.rs scripts/check.sh
+git commit -m "feat: add Power of Ten self-compliance check — pot checks itself"
+```
+
+---
+
 ## Task Summary
 
 | Phase | Task | Description | Deps |
 |-------|------|-------------|------|
-| 1 | 1 | Scaffold workspace | — |
+| 0 | 0 | Self-compliance setup (clippy, rustfmt, check script) | — |
+| 1 | 1 | Scaffold workspace | 0 |
 | 1 | 2 | Core types (Language, Diagnostic) | 1 |
 | 1 | 3 | Config + Rule trait | 2 |
 | 1 | 4 | Tree-sitter parser | 2 |
@@ -2052,3 +2240,4 @@ git commit -m "test: add sample project and end-to-end integration test"
 | 4 | 18 | CLI `pot init` | 15, 16 |
 | 4 | 19 | JSON output | 5 |
 | 4 | 20 | E2E integration test | 17, 18 |
+| 5 | 21 | Self-compliance — pot checks itself | 17, 20 |
