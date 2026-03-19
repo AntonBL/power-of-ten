@@ -214,6 +214,7 @@ impl Language {
 
 In `crates/pot-core/src/diagnostic.rs`:
 ```rust
+use std::borrow::Cow;
 use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use crate::language::Language;
@@ -234,17 +235,50 @@ pub struct Span {
     pub end_col: usize,
 }
 
+impl Span {
+    /// Create a Span from a tree-sitter Node, converting 0-indexed to 1-indexed.
+    pub fn from_node(node: &tree_sitter::Node) -> Self {
+        Self {
+            start_line: node.start_position().row + 1,
+            start_col: node.start_position().column + 1,
+            end_line: node.end_position().row + 1,
+            end_col: node.end_position().column + 1,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Diagnostic {
-    pub rule_id: String,
+    pub rule_id: &'static str,    // Always a known static like "POT005"
     pub rule_number: u8,
     pub severity: Severity,
     pub message: String,
     pub file: PathBuf,
     pub span: Span,
     pub language: Language,
-    pub suggestion: Option<String>,
+    pub suggestion: Option<Cow<'static, str>>, // Static for common suggestions, owned for dynamic
     pub related: Vec<RelatedInfo>,
+}
+
+impl Diagnostic {
+    /// Builder helper to reduce boilerplate in rule implementations.
+    pub fn new(rule: &dyn crate::rule::Rule, file: &std::path::Path, span: Span, severity: Severity, message: String) -> Self {
+        Self {
+            rule_id: rule.id(),
+            rule_number: rule.rule_number(),
+            severity,
+            message,
+            file: file.to_path_buf(),
+            span,
+            language: Language::Rust, // overridden by caller
+            suggestion: None,
+            related: vec![],
+        }
+    }
+
+    pub fn with_language(mut self, lang: Language) -> Self { self.language = lang; self }
+    pub fn with_suggestion(mut self, s: impl Into<Cow<'static, str>>) -> Self { self.suggestion = Some(s.into()); self }
+    pub fn with_related(mut self, r: Vec<RelatedInfo>) -> Self { self.related = r; self }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -380,7 +414,26 @@ pub struct RulesConfig {
 
 impl Default for RulesConfig {
     fn default() -> Self {
-        toml::from_str("").unwrap()
+        Self {
+            rule1_no_recursion: Severity::Deny,
+            rule2_bounded_loops: Severity::Deny,
+            rule3_no_dynamic_alloc: Severity::Warn,
+            rule4_function_length: Severity::Deny,
+            rule5_min_assertions: Severity::Deny,
+            rule6_minimal_scope: Severity::Warn,
+            rule7_check_returns: Severity::Deny,
+            rule8_limit_metaprogramming: Severity::Warn,
+            rule9_restrict_indirection: Severity::Warn,
+            rule10_strict_tooling: Severity::Deny,
+            max_function_lines: 60,
+            min_assertions: 2,
+            max_chain_depth: 3,
+            max_declaration_distance: 10,
+            exclude_short_functions: 5,
+            allow_unbounded: Vec::new(),
+            allow_void_discard: Vec::new(),
+            init_function_names: Vec::new(),
+        }
     }
 }
 ```
@@ -392,18 +445,32 @@ In `crates/pot-core/src/rule.rs`:
 use crate::config::RulesConfig;
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::language::Language;
+use std::borrow::Cow;
 
+/// Macro to reduce boilerplate for rule metadata methods.
+/// Usage: rule_metadata!("POT005", "Minimum Assertion Density", 5, &[Language::Python, Language::Rust, Language::TypeScript], Severity::Deny);
+macro_rules! rule_metadata {
+    ($id:expr, $name:expr, $num:expr, $langs:expr, $sev:expr) => {
+        fn id(&self) -> &'static str { $id }
+        fn name(&self) -> &'static str { $name }
+        fn rule_number(&self) -> u8 { $num }
+        fn applicable_languages(&self) -> &[Language] { $langs }
+        fn default_severity(&self) -> Severity { $sev }
+    };
+}
+
+/// Rules receive a pre-parsed `&ParsedFile` — parsing happens once per file
+/// in the orchestrator (pot-cli check command), not per-rule.
 pub trait Rule: Send + Sync {
-    fn id(&self) -> &str;
-    fn name(&self) -> &str;
+    fn id(&self) -> &'static str;
+    fn name(&self) -> &'static str;
     fn rule_number(&self) -> u8;
     fn applicable_languages(&self) -> &[Language];
     fn default_severity(&self) -> Severity;
-    fn check_file(
+    fn check(
         &self,
-        source: &str,
+        parsed: &pot_parser::ParsedFile,
         file_path: &std::path::Path,
-        language: Language,
         config: &RulesConfig,
     ) -> Vec<Diagnostic>;
 }
@@ -505,20 +572,33 @@ Expected: FAIL — `parse` function not defined.
 `crates/pot-parser/src/lib.rs`:
 ```rust
 pub mod adapter;
-pub mod python;
-pub mod rust_lang;
-pub mod typescript;
+pub mod language_spec;
 
 use anyhow::Result;
 use pot_core::language::Language;
+use std::cell::RefCell;
 
+/// Parsed file — single source of truth. Functions own their calls/assertions/loops.
+/// Use `parsed.all_calls()` etc. for flat iterators when needed.
 pub struct ParsedFile {
     pub language: Language,
     pub source: String,
     pub functions: Vec<FunctionInfo>,
-    pub loops: Vec<LoopInfo>,
-    pub calls: Vec<CallInfo>,
-    pub assertions: Vec<AssertionInfo>,
+}
+
+impl ParsedFile {
+    /// Flat iterator over all calls across all functions.
+    pub fn all_calls(&self) -> impl Iterator<Item = &CallInfo> {
+        self.functions.iter().flat_map(|f| &f.calls)
+    }
+    /// Flat iterator over all assertions across all functions.
+    pub fn all_assertions(&self) -> impl Iterator<Item = &AssertionInfo> {
+        self.functions.iter().flat_map(|f| &f.assertions)
+    }
+    /// Flat iterator over all loops across all functions.
+    pub fn all_loops(&self) -> impl Iterator<Item = &LoopInfo> {
+        self.functions.iter().flat_map(|f| &f.loops)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -539,7 +619,6 @@ pub struct LoopInfo {
     pub start_line: usize,
     pub end_line: usize,
     pub has_bounded_condition: bool,
-    pub containing_function: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -553,7 +632,6 @@ pub enum LoopKind {
 pub struct CallInfo {
     pub callee: String,
     pub start_line: usize,
-    pub containing_function: Option<String>,
     pub is_method_call: bool,
 }
 
@@ -561,7 +639,6 @@ pub struct CallInfo {
 pub struct AssertionInfo {
     pub kind: AssertionKind,
     pub start_line: usize,
-    pub containing_function: Option<String>,
     pub is_trivially_true: bool,
 }
 
@@ -575,192 +652,244 @@ pub enum AssertionKind {
     GuardReturn, // if !cond { return Err }
 }
 
+// Thread-local parser pool to avoid repeated Parser::new() + set_language().
+thread_local! {
+    static PARSER: RefCell<tree_sitter::Parser> = RefCell::new(tree_sitter::Parser::new());
+}
+
 pub fn parse(source: &str, language: Language) -> Result<ParsedFile> {
+    let spec = language_spec::spec_for(language);
+    adapter::parse_with_spec(source, language, &spec)
+}
+```
+
+- [ ] **Step 5: Implement table-driven LanguageSpec**
+
+Instead of three near-identical adapters, use a single data-driven approach.
+
+`crates/pot-parser/src/language_spec.rs`:
+```rust
+use pot_core::language::Language;
+use crate::LoopKind;
+
+/// Table-driven language configuration — one shared tree walker parameterized by this.
+pub struct LanguageSpec {
+    pub language: Language,
+    pub ts_language: tree_sitter::Language,
+    pub function_kinds: &'static [&'static str],
+    pub function_name_field: &'static str,     // "name" for all three
+    pub function_body_field: &'static str,     // "body" for all three
+    pub loop_kinds: &'static [(&'static str, LoopKind)],
+    pub call_kind: &'static str,
+    pub call_function_field: &'static str,
+    pub assert_node_kinds: &'static [&'static str],    // "assert_statement", "macro_invocation"
+    pub assert_call_names: &'static [&'static str],    // "assert!", "console.assert"
+    pub unbounded_literals: &'static [&'static str],   // "True", "true"
+    pub nested_function_kinds: &'static [&'static str], // stop recursing into nested fns
+}
+
+pub fn spec_for(language: Language) -> LanguageSpec {
     match language {
-        Language::Python => python::parse_python(source),
-        Language::Rust => rust_lang::parse_rust(source),
-        Language::TypeScript => typescript::parse_typescript(source),
+        Language::Python => LanguageSpec {
+            language,
+            ts_language: tree_sitter_python::LANGUAGE.into(),
+            function_kinds: &["function_definition"],
+            function_name_field: "name",
+            function_body_field: "body",
+            loop_kinds: &[("while_statement", LoopKind::While), ("for_statement", LoopKind::For)],
+            call_kind: "call",
+            call_function_field: "function",
+            assert_node_kinds: &["assert_statement"],
+            assert_call_names: &[],
+            unbounded_literals: &["True"],
+            nested_function_kinds: &["function_definition"],
+        },
+        Language::Rust => LanguageSpec {
+            language,
+            ts_language: tree_sitter_rust::LANGUAGE.into(),
+            function_kinds: &["function_item"],
+            function_name_field: "name",
+            function_body_field: "body",
+            loop_kinds: &[
+                ("loop_expression", LoopKind::Loop),
+                ("while_expression", LoopKind::While),
+                ("for_expression", LoopKind::For),
+            ],
+            call_kind: "call_expression",
+            call_function_field: "function",
+            assert_node_kinds: &["macro_invocation"],
+            assert_call_names: &["assert", "assert_eq", "assert_ne", "debug_assert", "debug_assert_eq", "ensure"],
+            unbounded_literals: &[],  // Rust loop {} has no condition
+            nested_function_kinds: &["function_item", "closure_expression"],
+        },
+        Language::TypeScript => LanguageSpec {
+            language,
+            ts_language: tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+            function_kinds: &["function_declaration", "arrow_function", "method_definition"],
+            function_name_field: "name",
+            function_body_field: "body",
+            loop_kinds: &[
+                ("while_statement", LoopKind::While),
+                ("for_statement", LoopKind::For),
+                ("for_in_statement", LoopKind::For),
+            ],
+            call_kind: "call_expression",
+            call_function_field: "function",
+            assert_node_kinds: &[],
+            assert_call_names: &["assert", "console.assert"],
+            unbounded_literals: &["true"],
+            nested_function_kinds: &["function_declaration", "arrow_function"],
+        },
     }
 }
 ```
 
-- [ ] **Step 5: Implement Python adapter**
+- [ ] **Step 6: Implement shared Collector and adapter**
 
-`crates/pot-parser/src/python.rs`:
+`crates/pot-parser/src/adapter.rs` — a single `Collector` struct that walks any tree-sitter tree using a `LanguageSpec`:
 ```rust
 use anyhow::Result;
 use pot_core::language::Language;
+use tree_sitter::Node;
 use crate::{ParsedFile, FunctionInfo, LoopInfo, CallInfo, AssertionInfo, LoopKind, AssertionKind};
-use tree_sitter::{Parser, Node};
+use crate::language_spec::LanguageSpec;
 
-pub fn parse_python(source: &str) -> Result<ParsedFile> {
-    let mut parser = Parser::new();
-    let lang = tree_sitter_python::LANGUAGE;
-    parser.set_language(&lang.into())?;
+/// Accumulates parse results — eliminates 7-parameter functions.
+struct Collector<'a> {
+    source: &'a str,
+    spec: &'a LanguageSpec,
+    functions: Vec<FunctionInfo>,
+}
 
-    let tree = parser.parse(source, None)
-        .ok_or_else(|| anyhow::anyhow!("Failed to parse Python source"))?;
+pub fn parse_with_spec(source: &str, language: Language, spec: &LanguageSpec) -> Result<ParsedFile> {
+    crate::PARSER.with(|parser| {
+        let mut parser = parser.borrow_mut();
+        parser.set_language(&spec.ts_language)?;
+        let tree = parser.parse(source, None)
+            .ok_or_else(|| anyhow::anyhow!("Failed to parse {} source", language.name()))?;
 
-    let root = tree.root_node();
-    let mut functions = Vec::new();
-    let mut loops = Vec::new();
-    let mut calls = Vec::new();
-    let mut assertions = Vec::new();
+        let mut collector = Collector {
+            source,
+            spec,
+            functions: Vec::new(),
+        };
+        collector.walk_top_level(tree.root_node());
 
-    collect_nodes(
-        root, source, None,
-        &mut functions, &mut loops, &mut calls, &mut assertions,
-    );
-
-    Ok(ParsedFile {
-        language: Language::Python,
-        source: source.to_string(),
-        functions,
-        loops,
-        calls,
-        assertions,
+        Ok(ParsedFile {
+            language,
+            source: source.to_string(),
+            functions: collector.functions,
+        })
     })
 }
 
-fn collect_nodes(
-    node: Node,
-    source: &str,
-    current_fn: Option<&str>,
-    functions: &mut Vec<FunctionInfo>,
-    loops: &mut Vec<LoopInfo>,
-    calls: &mut Vec<CallInfo>,
-    assertions: &mut Vec<AssertionInfo>,
-) {
-    match node.kind() {
-        "function_definition" => {
-            let name = node.child_by_field_name("name")
-                .and_then(|n| n.utf8_text(source.as_bytes()).ok())
-                .map(|s| s.to_string());
-            let fn_name = name.as_deref();
-            let mut fn_calls = Vec::new();
-            let mut fn_assertions = Vec::new();
-            let mut fn_loops = Vec::new();
-
-            // Recurse into function body
-            if let Some(body) = node.child_by_field_name("body") {
-                collect_function_body(
-                    body, source, fn_name,
-                    &mut fn_calls, &mut fn_assertions, &mut fn_loops,
-                );
-            }
-
-            functions.push(FunctionInfo {
-                name: name.clone(),
-                start_line: node.start_position().row + 1,
-                end_line: node.end_position().row + 1,
-                start_byte: node.start_byte(),
-                end_byte: node.end_byte(),
-                calls: fn_calls.clone(),
-                assertions: fn_assertions.clone(),
-                loops: fn_loops.clone(),
-            });
-
-            calls.extend(fn_calls);
-            assertions.extend(fn_assertions);
-            loops.extend(fn_loops);
-            return; // Don't recurse further — we already processed the body
+impl<'a> Collector<'a> {
+    fn walk_top_level(&mut self, node: Node) {
+        if self.spec.function_kinds.contains(&node.kind()) {
+            self.collect_function(node);
+            return;
         }
-        _ => {}
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.walk_top_level(child);
+        }
     }
 
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_nodes(child, source, current_fn, functions, loops, calls, assertions);
-    }
-}
+    fn collect_function(&mut self, node: Node) {
+        let name = node.child_by_field_name(self.spec.function_name_field)
+            .and_then(|n| n.utf8_text(self.source.as_bytes()).ok())
+            .map(|s| s.to_string());
 
-fn collect_function_body(
-    node: Node,
-    source: &str,
-    current_fn: Option<&str>,
-    calls: &mut Vec<CallInfo>,
-    assertions: &mut Vec<AssertionInfo>,
-    loops: &mut Vec<LoopInfo>,
-) {
-    match node.kind() {
-        "call" => {
-            if let Some(func) = node.child_by_field_name("function") {
-                let callee = func.utf8_text(source.as_bytes()).unwrap_or("").to_string();
-                let is_method = callee.contains('.');
+        let mut calls = Vec::new();
+        let mut assertions = Vec::new();
+        let mut loops = Vec::new();
+
+        if let Some(body) = node.child_by_field_name(self.spec.function_body_field) {
+            self.walk_body(body, &mut calls, &mut assertions, &mut loops);
+        }
+
+        self.functions.push(FunctionInfo {
+            name,
+            start_line: node.start_position().row + 1,
+            end_line: node.end_position().row + 1,
+            start_byte: node.start_byte(),
+            end_byte: node.end_byte(),
+            calls,
+            assertions,
+            loops,
+        });
+    }
+
+    fn walk_body(
+        &self,
+        node: Node,
+        calls: &mut Vec<CallInfo>,
+        assertions: &mut Vec<AssertionInfo>,
+        loops: &mut Vec<LoopInfo>,
+    ) {
+        // Stop at nested function definitions
+        if self.spec.nested_function_kinds.contains(&node.kind()) {
+            return;
+        }
+
+        // Check for calls
+        if node.kind() == self.spec.call_kind {
+            if let Some(func) = node.child_by_field_name(self.spec.call_function_field) {
+                let callee = func.utf8_text(self.source.as_bytes()).unwrap_or("").to_string();
                 calls.push(CallInfo {
-                    callee: callee.clone(),
+                    is_method_call: callee.contains('.'),
+                    callee,
                     start_line: node.start_position().row + 1,
-                    containing_function: current_fn.map(|s| s.to_string()),
-                    is_method_call: is_method,
                 });
             }
         }
-        "assert_statement" => {
+
+        // Check for assertions (node-based, e.g., assert_statement)
+        if self.spec.assert_node_kinds.contains(&node.kind()) {
             assertions.push(AssertionInfo {
                 kind: AssertionKind::Assert,
                 start_line: node.start_position().row + 1,
-                containing_function: current_fn.map(|s| s.to_string()),
-                is_trivially_true: is_trivially_true_python(node, source),
+                is_trivially_true: self.is_trivially_true(node),
             });
         }
-        "while_statement" => {
-            let condition = node.child_by_field_name("condition");
-            let is_while_true = condition
-                .and_then(|c| c.utf8_text(source.as_bytes()).ok())
-                .map(|t| t == "True")
-                .unwrap_or(false);
-            loops.push(LoopInfo {
-                kind: LoopKind::While,
-                start_line: node.start_position().row + 1,
-                end_line: node.end_position().row + 1,
-                has_bounded_condition: !is_while_true,
-                containing_function: current_fn.map(|s| s.to_string()),
-            });
+
+        // Check for assertion calls (name-based, e.g., macro_invocation named "assert!")
+        // (handled via assert_call_names matching against call callee)
+
+        // Check for loops
+        for (loop_kind_str, loop_kind) in self.spec.loop_kinds {
+            if node.kind() == *loop_kind_str {
+                let condition = node.child_by_field_name("condition");
+                let is_unbounded = condition
+                    .and_then(|c| c.utf8_text(self.source.as_bytes()).ok())
+                    .map(|t| self.spec.unbounded_literals.contains(&t))
+                    .unwrap_or(*loop_kind == LoopKind::Loop); // Rust `loop` has no condition
+                loops.push(LoopInfo {
+                    kind: loop_kind.clone(),
+                    start_line: node.start_position().row + 1,
+                    end_line: node.end_position().row + 1,
+                    has_bounded_condition: !is_unbounded,
+                });
+            }
         }
-        "for_statement" => {
-            loops.push(LoopInfo {
-                kind: LoopKind::For,
-                start_line: node.start_position().row + 1,
-                end_line: node.end_position().row + 1,
-                has_bounded_condition: true, // for loops in Python are over iterables
-                containing_function: current_fn.map(|s| s.to_string()),
-            });
+
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            self.walk_body(child, calls, assertions, loops);
         }
-        "function_definition" => {
-            return; // Don't recurse into nested functions
-        }
-        _ => {}
     }
 
-    let mut cursor = node.walk();
-    for child in node.children(&mut cursor) {
-        collect_function_body(child, source, current_fn, calls, assertions, loops);
+    fn is_trivially_true(&self, node: Node) -> bool {
+        if let Some(condition) = node.children(&mut node.walk()).nth(1) {
+            let text = condition.utf8_text(self.source.as_bytes()).unwrap_or("");
+            return text == "True" || text == "true" || text == "1";
+        }
+        false
     }
-}
-
-fn is_trivially_true_python(node: Node, source: &str) -> bool {
-    // Check if assert condition is just `True` or a literal tautology
-    if let Some(condition) = node.children(&mut node.walk()).nth(1) {
-        let text = condition.utf8_text(source.as_bytes()).unwrap_or("");
-        return text == "True" || text == "1";
-    }
-    false
 }
 ```
 
-- [ ] **Step 6: Implement Rust adapter**
-
-`crates/pot-parser/src/rust_lang.rs` — same structure as Python adapter but matching on `function_item`, `loop_expression`, `while_expression`, `for_expression`, `macro_invocation` (for `assert!`), etc. Key node kinds:
-- Function: `function_item`
-- Loop: `loop_expression`, `while_expression`, `for_expression`
-- Call: `call_expression`
-- Assert: `macro_invocation` where macro name is `assert`, `assert_eq`, `debug_assert`, etc.
-
-- [ ] **Step 7: Implement TypeScript adapter**
-
-`crates/pot-parser/src/typescript.rs` — matching on `function_declaration`, `arrow_function`, `method_definition`, `while_statement`, `for_statement`, `for_in_statement`, `call_expression`. Key differences:
-- Functions include arrow functions and method definitions
-- Assertions detected via `console.assert(...)` and `throw new Error(...)` patterns
+This single adapter handles all three languages — no `python.rs`, `rust_lang.rs`, or `typescript.rs` needed.
 
 - [ ] **Step 8: Run tests**
 
@@ -868,10 +997,12 @@ pub fn format_report(diagnostics: &[Diagnostic], color: bool) -> String {
     let mut output = String::new();
     let deny_count = diagnostics.iter().filter(|d| d.severity == Severity::Deny).count();
     let warn_count = diagnostics.iter().filter(|d| d.severity == Severity::Warn).count();
-    let pass_count = 10 - diagnostics.iter()
+    let violated_rules: std::collections::HashSet<_> = diagnostics.iter()
         .map(|d| d.rule_number)
-        .collect::<std::collections::HashSet<_>>()
-        .len();
+        .collect();
+    // Derive total from actual rules checked, not a hardcoded 10
+    let total_rules = by_rule.keys().count().max(violated_rules.len());
+    let pass_count = total_rules.saturating_sub(violated_rules.len());
 
     // Group by rule number
     let mut by_rule: std::collections::BTreeMap<u8, Vec<&Diagnostic>> = std::collections::BTreeMap::new();
@@ -1082,13 +1213,15 @@ impl Rule for AssertionDensityRule {
     }
 }
 
+/// Shared utility — used by rules 4, 5, 7 and potentially others.
+/// Lives in `crates/pot-rules/src/utils.rs`, not private to any single rule.
 fn is_test_function(name: &Option<String>, language: Language) -> bool {
     let name = match name {
         Some(n) => n,
         None => return false,
     };
     match language {
-        Language::Python => name.starts_with("test_") || name.starts_with("test"),
+        Language::Python => name.starts_with("test_") || name == "test",
         Language::Rust => false, // Would need attribute checking — handle via tree-sitter later
         Language::TypeScript => name == "it" || name == "test" || name == "describe",
     }
@@ -1391,53 +1524,43 @@ impl CallGraph {
         CallGraph { edges, locations }
     }
 
-    /// Find all cycles using DFS
+    /// Find all cycles using iterative DFS (no recursion — we practice what we preach).
     pub fn find_cycles(&self) -> Vec<Vec<String>> {
         let mut visited = HashSet::new();
-        let mut rec_stack = HashSet::new();
         let mut cycles = Vec::new();
-        let mut path = Vec::new();
 
-        for node in self.edges.keys() {
-            if !visited.contains(node) {
-                self.dfs_cycles(
-                    node, &mut visited, &mut rec_stack,
-                    &mut path, &mut cycles,
-                );
+        for start in self.edges.keys() {
+            if visited.contains(start) {
+                continue;
             }
-        }
+            // Iterative DFS with explicit stack
+            let mut stack: Vec<(String, Vec<String>)> = vec![(start.clone(), vec![start.clone()])];
+            let mut on_stack: HashSet<String> = HashSet::new();
+            on_stack.insert(start.clone());
 
-        cycles
-    }
+            while let Some((node, path)) = stack.pop() {
+                visited.insert(node.clone());
 
-    fn dfs_cycles(
-        &self,
-        node: &str,
-        visited: &mut HashSet<String>,
-        rec_stack: &mut HashSet<String>,
-        path: &mut Vec<String>,
-        cycles: &mut Vec<Vec<String>>,
-    ) {
-        visited.insert(node.to_string());
-        rec_stack.insert(node.to_string());
-        path.push(node.to_string());
-
-        if let Some(neighbors) = self.edges.get(node) {
-            for neighbor in neighbors {
-                if !visited.contains(neighbor) {
-                    self.dfs_cycles(neighbor, visited, rec_stack, path, cycles);
-                } else if rec_stack.contains(neighbor) {
-                    // Found a cycle — extract it from path
-                    if let Some(start) = path.iter().position(|n| n == neighbor) {
-                        let cycle: Vec<String> = path[start..].to_vec();
-                        cycles.push(cycle);
+                if let Some(neighbors) = self.edges.get(&node) {
+                    for neighbor in neighbors {
+                        if on_stack.contains(neighbor) {
+                            // Found a cycle — extract from path
+                            if let Some(start_idx) = path.iter().position(|n| n == neighbor) {
+                                let cycle: Vec<String> = path[start_idx..].to_vec();
+                                cycles.push(cycle);
+                            }
+                        } else if !visited.contains(neighbor) {
+                            let mut new_path = path.clone();
+                            new_path.push(neighbor.clone());
+                            on_stack.insert(neighbor.clone());
+                            stack.push((neighbor.clone(), new_path));
+                        }
                     }
                 }
             }
         }
 
-        path.pop();
-        rec_stack.remove(node);
+        cycles
     }
 }
 
@@ -1739,7 +1862,15 @@ fn pot_check_on_fixture_project() {
 - [ ] **Step 2: Implement CLI with clap**
 
 ```rust
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+use pot_core::language::Language;
+
+#[derive(Debug, Clone, ValueEnum)]
+enum OutputFormat {
+    Terminal,
+    Json,
+    Sarif,
+}
 
 #[derive(Parser)]
 #[command(name = "pot", about = "Power of Ten linter")]
@@ -1755,19 +1886,21 @@ enum Commands {
         rule: Option<Vec<u8>>,
         #[arg(long)]
         layer: Option<u8>,
-        #[arg(long)]
-        lang: Option<String>,
-        #[arg(long, default_value = "terminal")]
-        format: String,
+        #[arg(long, value_enum)]
+        lang: Option<Language>,  // Uses Language enum directly
+        #[arg(long, value_enum, default_value_t = OutputFormat::Terminal)]
+        format: OutputFormat,    // Enum, not raw String
     },
     Init {
-        #[arg(long, value_delimiter = ',')]
-        lang: Option<Vec<String>>,
+        #[arg(long, value_delimiter = ',', value_enum)]
+        lang: Option<Vec<Language>>,
         #[arg(long)]
         fix: bool,
     },
 }
 ```
+
+Note: `Language` needs to derive `clap::ValueEnum` — add this to the Language enum in pot-core.
 
 - [ ] **Step 3: Implement file discovery**
 
