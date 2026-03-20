@@ -5,6 +5,9 @@
 
 //! Power of Ten rule implementations.
 
+/// Rule POT002: detect unbounded loops.
+pub mod rule2_bounded_loops;
+
 /// Rule POT004: enforce maximum function length.
 pub mod rule4_function_length;
 
@@ -18,6 +21,7 @@ pub mod utils;
 #[must_use]
 pub fn all_rules() -> Vec<Box<dyn pot_core::rule::Rule>> {
     vec![
+        Box::new(rule2_bounded_loops::BoundedLoopsRule),
         Box::new(rule4_function_length::FunctionLengthRule),
         Box::new(rule5_assertion_density::AssertionDensityRule),
     ]

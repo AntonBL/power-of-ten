@@ -93,7 +93,7 @@ pub fn spec_for(language: Language) -> LanguageSpec {
             call_function_field: "function",
             assert_node_kinds: &[],
             assert_call_names: &["assert", "console.assert"],
-            unbounded_literals: &["true"],
+            unbounded_literals: &["true", "(true)"],
             nested_function_kinds: &["function_declaration", "arrow_function"],
         },
     }
