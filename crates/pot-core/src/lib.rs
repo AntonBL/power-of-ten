@@ -17,3 +17,15 @@ pub mod diagnostic;
 ///
 /// [`Language`]: language::Language
 pub mod language;
+
+/// Top-level configuration types: [`PotConfig`], [`ProjectConfig`], [`RulesConfig`].
+///
+/// [`PotConfig`]: config::PotConfig
+/// [`ProjectConfig`]: config::ProjectConfig
+/// [`RulesConfig`]: config::RulesConfig
+pub mod config;
+
+/// The [`Rule`] trait and the [`rule_metadata!`] macro.
+///
+/// [`Rule`]: rule::Rule
+pub mod rule;
