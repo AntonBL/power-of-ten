@@ -1,0 +1,21 @@
+# ruff.toml — managed by pot (Power of Ten)
+line-length = 100
+
+[lint]
+select = [
+    "E", "W",
+    "F",
+    "B",
+    "S",
+    "C90",
+    "PLR",
+    "UP",
+    "RET",
+    "SIM",
+]
+
+[lint.mccabe]
+max-complexity = 10
+
+[lint.pylint]
+max-statements = 30
