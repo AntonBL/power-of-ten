@@ -20,6 +20,9 @@ pub mod rule4_function_length;
 /// Rule POT005: minimum assertion density per function.
 pub mod rule5_assertion_density;
 
+/// Rule POT008: limit metaprogramming patterns.
+pub mod rule8_limit_metaprogramming;
+
 /// Shared utility helpers used across multiple rules.
 pub mod utils;
 
@@ -31,5 +34,6 @@ pub fn all_rules() -> Vec<Box<dyn pot_core::rule::Rule>> {
         Box::new(rule2_bounded_loops::BoundedLoopsRule),
         Box::new(rule4_function_length::FunctionLengthRule),
         Box::new(rule5_assertion_density::AssertionDensityRule),
+        Box::new(rule8_limit_metaprogramming::LimitMetaprogrammingRule),
     ]
 }
