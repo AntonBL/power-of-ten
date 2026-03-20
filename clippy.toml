@@ -1,0 +1,4 @@
+# clippy.toml — Power of Ten self-compliance
+too-many-lines-threshold = 60
+cognitive-complexity-threshold = 10
+disallowed-macros = ["include", "include_str", "include_bytes"]
