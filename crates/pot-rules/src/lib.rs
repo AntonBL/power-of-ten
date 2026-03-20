@@ -5,6 +5,12 @@
 
 //! Power of Ten rule implementations.
 
+/// Call graph construction and cycle detection for recursion analysis.
+pub mod call_graph;
+
+/// Rule POT001: no recursion (direct or indirect).
+pub mod rule1_no_recursion;
+
 /// Rule POT002: detect unbounded loops.
 pub mod rule2_bounded_loops;
 
@@ -21,6 +27,7 @@ pub mod utils;
 #[must_use]
 pub fn all_rules() -> Vec<Box<dyn pot_core::rule::Rule>> {
     vec![
+        Box::new(rule1_no_recursion::NoRecursionRule),
         Box::new(rule2_bounded_loops::BoundedLoopsRule),
         Box::new(rule4_function_length::FunctionLengthRule),
         Box::new(rule5_assertion_density::AssertionDensityRule),
