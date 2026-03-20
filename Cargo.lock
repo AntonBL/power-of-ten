@@ -231,6 +231,10 @@ version = "0.1.0"
 dependencies = [
  "pot-core",
  "pot-parser",
+ "tree-sitter",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]

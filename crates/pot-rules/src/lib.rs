@@ -23,6 +23,9 @@ pub mod rule5_assertion_density;
 /// Rule POT008: limit metaprogramming patterns.
 pub mod rule8_limit_metaprogramming;
 
+/// Rule POT009: restrict indirection (deep chains, unsafe, any).
+pub mod rule9_restrict_indirection;
+
 /// Shared utility helpers used across multiple rules.
 pub mod utils;
 
@@ -35,5 +38,6 @@ pub fn all_rules() -> Vec<Box<dyn pot_core::rule::Rule>> {
         Box::new(rule4_function_length::FunctionLengthRule),
         Box::new(rule5_assertion_density::AssertionDensityRule),
         Box::new(rule8_limit_metaprogramming::LimitMetaprogrammingRule),
+        Box::new(rule9_restrict_indirection::RestrictIndirectionRule),
     ]
 }
