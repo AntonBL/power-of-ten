@@ -20,6 +20,9 @@ pub mod rule4_function_length;
 /// Rule POT005: minimum assertion density per function.
 pub mod rule5_assertion_density;
 
+/// Rule POT006: minimal scope — avoid module-level mutable state.
+pub mod rule6_minimal_scope;
+
 /// Rule POT008: limit metaprogramming patterns.
 pub mod rule8_limit_metaprogramming;
 
@@ -37,6 +40,7 @@ pub fn all_rules() -> Vec<Box<dyn pot_core::rule::Rule>> {
         Box::new(rule2_bounded_loops::BoundedLoopsRule),
         Box::new(rule4_function_length::FunctionLengthRule),
         Box::new(rule5_assertion_density::AssertionDensityRule),
+        Box::new(rule6_minimal_scope::MinimalScopeRule),
         Box::new(rule8_limit_metaprogramming::LimitMetaprogrammingRule),
         Box::new(rule9_restrict_indirection::RestrictIndirectionRule),
     ]
