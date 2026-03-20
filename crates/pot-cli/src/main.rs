@@ -2,6 +2,7 @@
 
 mod check;
 mod discover;
+mod init;
 
 use clap::{Parser, Subcommand, ValueEnum};
 
@@ -38,6 +39,18 @@ enum Commands {
         #[arg(default_value = ".")]
         path: String,
     },
+    /// Initialize Power of Ten compliance in this project.
+    Init {
+        /// Override language detection (comma-separated).
+        #[arg(long, value_delimiter = ',')]
+        lang: Option<Vec<String>>,
+        /// Fix existing configs to match Power of Ten.
+        #[arg(long)]
+        fix: bool,
+        /// Directory to initialize (default: current directory).
+        #[arg(default_value = ".")]
+        path: String,
+    },
 }
 
 fn main() {
@@ -50,6 +63,9 @@ fn main() {
             path,
         } => {
             check::run(&path, rule, lang, format);
+        }
+        Commands::Init { lang, fix, path } => {
+            init::run(&path, lang, fix);
         }
     }
 }
