@@ -1,0 +1,5 @@
+/target
+/.pot-cache
+*.swp
+*.swo
+.DS_Store
