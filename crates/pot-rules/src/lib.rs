@@ -3,4 +3,16 @@
 #![deny(clippy::nursery)]
 #![warn(missing_docs)]
 
-//! Rule implementations for the Power of Ten linter.
+//! Power of Ten rule implementations.
+
+/// Rule POT005: minimum assertion density per function.
+pub mod rule5_assertion_density;
+
+/// Shared utility helpers used across multiple rules.
+pub mod utils;
+
+/// Return all available rules.
+#[must_use]
+pub fn all_rules() -> Vec<Box<dyn pot_core::rule::Rule>> {
+    vec![Box::new(rule5_assertion_density::AssertionDensityRule)]
+}
