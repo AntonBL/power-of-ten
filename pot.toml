@@ -1,0 +1,17 @@
+[project]
+languages = ["rust"]
+
+[rules]
+rule1_no_recursion = "warn"
+rule2_bounded_loops = "deny"
+rule3_no_dynamic_alloc = "allow"
+rule4_function_length = "deny"
+rule5_min_assertions = "allow"
+rule6_minimal_scope = "warn"
+rule7_check_returns = "warn"
+rule8_limit_metaprogramming = "warn"
+rule9_restrict_indirection = "warn"
+rule10_strict_tooling = "deny"
+max_function_lines = 60
+min_assertions = 1
+exclude_short_functions = 10
