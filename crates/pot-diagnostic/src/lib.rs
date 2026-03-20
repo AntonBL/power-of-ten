@@ -3,4 +3,6 @@
 #![deny(clippy::nursery)]
 #![warn(missing_docs)]
 
-//! Diagnostic output formatting for the Power of Ten linter.
+//! Diagnostic formatting for the Power of Ten linter.
+
+pub mod terminal;
