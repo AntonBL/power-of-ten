@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pot-core",
+    "crates/pot-parser",
+    "crates/pot-rules",
+    "crates/pot-delegated",
+    "crates/pot-diagnostic",
+    "crates/pot-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+pot-core = { path = "crates/pot-core" }
+pot-parser = { path = "crates/pot-parser" }
+pot-rules = { path = "crates/pot-rules" }
+pot-delegated = { path = "crates/pot-delegated" }
+pot-diagnostic = { path = "crates/pot-diagnostic" }
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
+thiserror = "2"
+anyhow = "1"

@@ -1,0 +1,7 @@
+[package]
+name = "pot-diagnostic"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+pot-core = { workspace = true }

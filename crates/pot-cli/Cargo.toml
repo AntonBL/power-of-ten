@@ -1,0 +1,17 @@
+[package]
+name = "pot-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "pot"
+path = "src/main.rs"
+
+[dependencies]
+pot-core = { workspace = true }
+pot-parser = { path = "../pot-parser" }
+pot-rules = { path = "../pot-rules" }
+pot-delegated = { path = "../pot-delegated" }
+pot-diagnostic = { path = "../pot-diagnostic" }
+clap = { version = "4", features = ["derive"] }
+anyhow = { workspace = true }
